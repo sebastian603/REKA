@@ -1,5 +1,10 @@
 package com.example.reka.ui
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -16,6 +22,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -24,24 +31,42 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.example.reka.data.JournalCategories
+import com.example.reka.data.TestItem
 import kotlinx.coroutines.delay
 
+/** Isi form yang dikirim ke HomeScreen saat tombol simpan ditekan */
+data class JournalForm(
+    val title: String,
+    val description: String,
+    val favorite: Boolean,
+    val category: String,
+    val imageUri: Uri?,        // foto baru dari galeri (null = tidak memilih foto baru)
+    val removeImage: Boolean   // true = foto lama dihapus
+)
+
 /**
- * "New journal" form in a sheet that slides up from the bottom.
- * Tapping outside, swiping down, pressing Back or Cancel closes it.
+ * Form jurnal dalam sheet yang naik dari bawah. Dipakai untuk dua hal:
+ * - menulis jurnal baru (initial = null)
+ * - mengedit jurnal yang sudah ada (initial = jurnalnya)
  *
  * @param isSaving true while the journal is being sent
  * @param errorMessage why saving failed, or null
  * @param onDismiss closes the sheet
- * @param onSubmit receives the title, description and favorite values
+ * @param onSubmit receives the form values
+ * @param categories pilihan kategori (bawaan + buatan pengguna)
+ * @param initial jurnal yang diedit, atau null untuk jurnal baru
  */
 @OptIn(ExperimentalMaterial3Api::class)  // bottom sheet is still marked experimental
 @Composable
@@ -49,13 +74,37 @@ fun AddJournalSheet(
     isSaving: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
-    onSubmit: (title: String, description: String, favorite: Boolean) -> Unit
+    onSubmit: (JournalForm) -> Unit,
+    categories: List<String> = JournalCategories,
+    initial: TestItem? = null
 ) {
+    val isEdit = initial != null
+
     // Form state, like useState for each input.
-    // It starts empty every time the sheet opens.
-    var title by remember { mutableStateOf("") }
-    var description by remember { mutableStateOf("") }
-    var favorite by remember { mutableStateOf(false) }
+    // Saat edit, nilainya diisi dari jurnal yang dipilih.
+    var title by remember { mutableStateOf(initial?.title ?: "") }
+    var description by remember { mutableStateOf(initial?.description ?: "") }
+    var favorite by remember { mutableStateOf(initial?.favorite ?: false) }
+    var category by remember { mutableStateOf(initial?.category ?: JournalCategories[0]) }
+    var pickedUri by remember { mutableStateOf<Uri?>(null) }       // foto baru dari galeri
+    var removeImage by remember { mutableStateOf(false) }          // foto lama dihapus
+
+    // Foto yang tampil: foto baru dari galeri, kalau tidak ada pakai foto lama (kecuali dihapus)
+    val existingUrl: String? = if (removeImage) null else initial?.imageUrl?.takeIf { it.isNotBlank() }
+    val previewModel: Any? = pickedUri ?: existingUrl
+
+    // Pemilih foto bawaan Android (tidak butuh izin khusus)
+    val pickLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            pickedUri = uri
+            removeImage = false
+        }
+    }
+    val pickPhoto = {
+        pickLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
 
     // Used to focus the title field (like useRef + ref.current.focus())
     val titleFocus = remember { FocusRequester() }
@@ -70,11 +119,13 @@ fun AddJournalSheet(
         containerColor = MaterialTheme.colorScheme.surfaceVariant,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
-        // Open the keyboard once the sheet has had a moment to appear
-        LaunchedEffect(Unit) {
-            delay(300)  // milliseconds
-            titleFocus.requestFocus()
-            keyboard?.show()
+        // Untuk jurnal baru: buka keyboard setelah sheet muncul
+        if (!isEdit) {
+            LaunchedEffect(Unit) {
+                delay(300)  // milliseconds
+                titleFocus.requestFocus()
+                keyboard?.show()
+            }
         }
 
         Column(
@@ -84,7 +135,7 @@ fun AddJournalSheet(
                 .padding(start = 24.dp, end = 24.dp, bottom = 16.dp)
         ) {
             Text(
-                "New journal",
+                if (isEdit) "Edit journal" else "New journal",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold
             )
@@ -117,6 +168,44 @@ fun AddJournalSheet(
                 ),
                 modifier = Modifier.fillMaxWidth()
             )
+            Spacer(Modifier.height(12.dp))
+
+            // Foto dari galeri
+            Text("Foto (opsional)", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(8.dp))
+            if (previewModel != null) {
+                AsyncImage(
+                    model = previewModel,
+                    contentDescription = "Foto jurnal",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(160.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { pickPhoto() }) { Text("Ganti foto") }
+                    TextButton(onClick = {
+                        pickedUri = null
+                        removeImage = true
+                    }) { Text("Hapus foto") }
+                }
+            } else {
+                OutlinedButton(
+                    onClick = { pickPhoto() },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Pilih foto dari galeri") }
+            }
+            Spacer(Modifier.height(12.dp))
+
+            // Pilih kategori jurnal
+            Text("Kategori", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(8.dp))
+            CategoryPicker(
+                selected = category,
+                options = categories,
+                onSelect = { category = it }
+            )
             Spacer(Modifier.height(8.dp))
 
             // The whole row is tappable, not only the switch
@@ -134,14 +223,33 @@ fun AddJournalSheet(
                 Text("Add to favorites", modifier = Modifier.weight(1f))
                 Switch(checked = favorite, onCheckedChange = null)  // the row handles taps
             }
+            if (favorite) {
+                Text(
+                    "Akan masuk ke daftar Favorit di kategori $category",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             if (errorMessage != null) {
+                Spacer(Modifier.height(8.dp))
                 Text(errorMessage, color = MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.height(12.dp))
 
             Button(
-                onClick = { onSubmit(title.trim(), description.trim(), favorite) },
+                onClick = {
+                    onSubmit(
+                        JournalForm(
+                            title = title.trim(),
+                            description = description.trim(),
+                            favorite = favorite,
+                            category = category,
+                            imageUri = pickedUri,
+                            removeImage = removeImage
+                        )
+                    )
+                },
                 enabled = canSubmit,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -150,7 +258,7 @@ fun AddJournalSheet(
                 if (isSaving) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Text("Add journal")
+                    Text(if (isEdit) "Save changes" else "Add journal")
                 }
             }
 

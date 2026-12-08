@@ -25,6 +25,11 @@ data class TestItem(
 
     val favorite: Boolean = false,    // false if the field is missing
 
+    val category: String = "Catatan Harian",   // kolom baru: kategori jurnal
+
+    @SerialName("image_url")          // kolom baru: URL gambar dari internet
+    val imageUrl: String? = null,
+
     @SerialName("created_at")         // usual Supabase column name
     @JsonNames("createdAt")           // also accepted, if your column is named this
     val createdAt: String? = null     // arrives as text, converted in DateUtils.kt
