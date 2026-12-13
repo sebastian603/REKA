@@ -15,6 +15,11 @@ data class NewJournal(
 
     val favorite: Boolean,
 
+    val category: String,
+
+    @SerialName("image_url")
+    val imageUrl: String?,
+
     @SerialName("created_at")  // must match your column name exactly
     val createdAt: String      // the phone's current date and time
 )

@@ -52,7 +52,24 @@ import androidx.compose.ui.unit.sp
 import com.example.reka.R
 import com.example.reka.data.ApiClient
 import com.example.reka.data.NewJournal
+import com.example.reka.data.JournalRepository
 import com.example.reka.data.TestItem
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import com.example.reka.data.categoryOptions
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import coil3.compose.AsyncImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -63,7 +80,7 @@ import kotlinx.coroutines.launch
  * "on..." means the color of content drawn on top of something.
  * Example: onBackground is the text color used on the background.
  */
-private val RekaColors = darkColorScheme(
+internal val RekaColors = darkColorScheme(
     primary = Color(0xFFD4D4D8),          // buttons and loading spinner
     onPrimary = Color(0xFF18181B),        // text inside buttons
     background = Color(0xFF18181B),       // screen background (darkest gray)
@@ -101,13 +118,16 @@ private val BookmarkShape = GenericShape { size, _ ->
     close()                                      // back to the start
 }
 
+/** Permintaan membuka sheet kategori: untuk menambah favorit, atau hanya mengubah kategori */
+private data class CategorySheetRequest(val journal: TestItem, val asFavorite: Boolean)
+
 /**
  * The home page. It holds the state and fetches the data.
  *
  * @Composable marks a function that draws UI, like a React component.
  */
 @Composable
-fun HomeScreen() {
+fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
     // State: when a value changes, the UI that reads it redraws.
     // React: const [journals, setJournals] = useState([])
     // "remember" keeps the value between redraws.
@@ -121,10 +141,21 @@ fun HomeScreen() {
     // Needed to run suspend functions from a click
     val scope = rememberCoroutineScope()
 
+    // Repository dipakai untuk operasi favorit dan kategori (API + cache SQLite)
+    val context = LocalContext.current
+    val repository = remember { JournalRepository(context) }
+
     // State for the "New journal" sheet
     var showForm by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
+    var formJournal by remember { mutableStateOf<TestItem?>(null) }  // null = tulis baru, isi = edit
+
+    // Pesan singkat (snackbar) dan sheet kategori untuk fitur favorit
+    var message by remember { mutableStateOf<String?>(null) }
+    var sheetRequest by remember { mutableStateOf<CategorySheetRequest?>(null) }
+    var isSheetSaving by remember { mutableStateOf(false) }
+    var sheetError by remember { mutableStateOf<String?>(null) }
 
     // React: useEffect(() => { ... }, [reloadCount])
     LaunchedEffect(reloadCount) {
@@ -149,8 +180,41 @@ fun HomeScreen() {
         isLoading = isLoading,
         error = error,
         onRetry = { reloadCount++ },
+        onOpenFavorites = onOpenFavorites,
+        message = message,
+        onMessageShown = { message = null },
+        onFavoriteClick = { journal ->
+            if (journal.favorite) {
+                // Sudah favorit: ketuk lagi untuk melepas favorit
+                scope.launch {
+                    try {
+                        val updated = repository.setFavorite(journal.id, false)
+                        journals = journals.map { if (it.id == journal.id) updated else it }
+                        message = "Dihapus dari favorit"
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        message = e.message ?: "Gagal melepas favorit"
+                    }
+                }
+            } else {
+                // Belum favorit: pilih kategori dulu, lalu simpan sebagai favorit
+                sheetError = null
+                sheetRequest = CategorySheetRequest(journal, asFavorite = true)
+            }
+        },
+        onCategoryClick = { journal ->
+            sheetError = null
+            sheetRequest = CategorySheetRequest(journal, asFavorite = false)
+        },
         onAddClick = {
             saveError = null  // forget any old error
+            formJournal = null  // mode tulis jurnal baru
+            showForm = true
+        },
+        onEditClick = { journal ->
+            saveError = null
+            formJournal = journal  // mode edit
             showForm = true
         },
         onDeleteClick = { journal ->
@@ -174,36 +238,106 @@ fun HomeScreen() {
 
     // Like {showForm && <AddJournalSheet />}
     if (showForm) {
+        val editing = formJournal  // null = jurnal baru, isi = jurnal yang sedang diedit
         MaterialTheme(colorScheme = RekaColors) {  // same dark colors as the page
             AddJournalSheet(
                 isSaving = isSaving,
                 errorMessage = saveError,
                 onDismiss = { showForm = false },
-                onSubmit = { title, description, favorite ->
+                categories = categoryOptions(journals.map { it.category }),
+                initial = editing,
+                onSubmit = { form ->
                     isSaving = true  // disables the button to prevent double taps
                     saveError = null
                     scope.launch {
                         try {
-                            ApiClient.api.createJournal(
-                                NewJournal(
-                                    userId = 1,  // fixed until we add login
-                                    title = title,
-                                    description = description.ifBlank { null },
-                                    favorite = favorite,
-                                    createdAt = currentTimestamp()
+                            // 1. Unggah foto baru (kalau ada) ke Supabase Storage
+                            val uploadedUrl = form.imageUri?.let { repository.uploadImage(it) }
+
+                            if (editing == null) {
+                                // 2a. Tulis jurnal baru
+                                ApiClient.api.createJournal(
+                                    NewJournal(
+                                        userId = 1,  // fixed until we add login
+                                        title = form.title,
+                                        description = form.description.ifBlank { null },
+                                        favorite = form.favorite,
+                                        category = form.category,
+                                        imageUrl = uploadedUrl,
+                                        createdAt = currentTimestamp()
+                                    )
                                 )
-                            )
-                            reloadCount++                  // fetch the list again
-                            showForm = false               // close the sheet
+                                reloadCount++  // fetch the list again
+                            } else {
+                                // 2b. Simpan perubahan pada jurnal yang diedit
+                                val imageUrl = when {
+                                    uploadedUrl != null -> uploadedUrl  // foto diganti
+                                    form.removeImage -> null            // foto dihapus
+                                    else -> editing.imageUrl            // foto tetap
+                                }
+                                val updated = repository.updateJournal(
+                                    id = editing.id,
+                                    title = form.title,
+                                    description = form.description.ifBlank { null },
+                                    favorite = form.favorite,
+                                    category = form.category,
+                                    imageUrl = imageUrl
+                                )
+                                journals = journals.map { if (it.id == updated.id) updated else it }
+                                message = "Perubahan disimpan"
+                            }
+                            showForm = false  // close the sheet
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            saveError = e.message ?: "Failed to add journal"
+                            saveError = e.message ?: "Failed to save journal"
                         } finally {
                             isSaving = false  // runs on success and failure
                         }
                     }
                 }
+            )
+        }
+    }
+
+    // Sheet kategori: dipakai untuk "Tambah ke favorit" dan "Ubah kategori"
+    sheetRequest?.let { request ->
+        MaterialTheme(colorScheme = RekaColors) {
+            CategorySheet(
+                heading = if (request.asFavorite) "Tambah ke favorit" else "Ubah kategori",
+                title = request.journal.title,
+                initialCategory = request.journal.category,
+                options = categoryOptions(journals.map { it.category }),
+                confirmLabel = if (request.asFavorite) "Simpan ke favorit" else "Simpan kategori",
+                isSaving = isSheetSaving,
+                errorMessage = sheetError,
+                onConfirm = { category ->
+                    isSheetSaving = true
+                    sheetError = null
+                    scope.launch {
+                        try {
+                            val updated = if (request.asFavorite) {
+                                repository.setFavorite(request.journal.id, true, category)
+                            } else {
+                                repository.setCategory(request.journal.id, category)
+                            }
+                            journals = journals.map { if (it.id == updated.id) updated else it }
+                            message = if (request.asFavorite) {
+                                "Masuk favorit di kategori ${updated.category}"
+                            } else {
+                                "Kategori diubah ke ${updated.category}"
+                            }
+                            sheetRequest = null
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            sheetError = e.message ?: "Gagal menyimpan"
+                        } finally {
+                            isSheetSaving = false
+                        }
+                    }
+                },
+                onDismiss = { sheetRequest = null }
             )
         }
     }
@@ -228,8 +362,23 @@ private fun HomeContent(
     error: String?,
     onRetry: () -> Unit,  // a function with no arguments, like () => void
     onAddClick: () -> Unit,
-    onDeleteClick: (TestItem) -> Unit  // receives the journal that was clicked
+    onDeleteClick: (TestItem) -> Unit,  // receives the journal that was clicked
+    onFavoriteClick: (TestItem) -> Unit = {},
+    onCategoryClick: (TestItem) -> Unit = {},
+    onEditClick: (TestItem) -> Unit = {},
+    onOpenFavorites: () -> Unit = {},
+    message: String? = null,
+    onMessageShown: () -> Unit = {}
 ) {
+    // Pesan singkat di bawah layar (misalnya "Dihapus dari favorit")
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        message?.let {
+            snackbarHostState.showSnackbar(it)
+            onMessageShown()
+        }
+    }
+
     // Applies our colors to everything inside
     MaterialTheme(colorScheme = RekaColors) {
         // Scaffold is the page skeleton: top bar plus content
@@ -248,9 +397,19 @@ private fun HomeContent(
                                 )
                             }
                         }
+                    },
+                    actions = {
+                        IconButton(onClick = onOpenFavorites) {
+                            Icon(
+                                imageVector = Icons.Filled.Star,
+                                contentDescription = "Buka favorit",
+                                tint = BookmarkColor
+                            )
+                        }
                     }
                 )
             },
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             // Stays fixed at the bottom right while the list scrolls
             floatingActionButton = { AddButton(onClick = onAddClick) }
         ) { innerPadding ->
@@ -308,7 +467,10 @@ private fun HomeContent(
                             items(journalsInSection, key = { it.id }) { journal ->
                                 JournalCard(
                                     journal = journal,
-                                    onDeleteClick = { onDeleteClick(journal) }
+                                    onDeleteClick = { onDeleteClick(journal) },
+                                    onEditClick = { onEditClick(journal) },
+                                    onFavoriteClick = { onFavoriteClick(journal) },
+                                    onCategoryClick = { onCategoryClick(journal) }
                                 )
                             }
                         }
@@ -351,7 +513,13 @@ private fun SectionHeader(label: String) {
  * @param onDeleteClick runs when the trash icon is pressed
  */
 @Composable
-private fun JournalCard(journal: TestItem, onDeleteClick: () -> Unit) {
+internal fun JournalCard(
+    journal: TestItem,
+    onDeleteClick: (() -> Unit)? = null,
+    onEditClick: (() -> Unit)? = null,
+    onFavoriteClick: () -> Unit = {},
+    onCategoryClick: (() -> Unit)? = null
+) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),  // like border-radius
@@ -364,6 +532,18 @@ private fun JournalCard(journal: TestItem, onDeleteClick: () -> Unit) {
         // Box stacks things, so the bookmark can sit on top (like position: absolute)
         Box {
             Column {
+                // Gambar dari internet (hanya jika ada URL)
+                if (!journal.imageUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = journal.imageUrl,
+                        contentDescription = journal.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp)
+                    )
+                }
+
                 // Text area
                 Column(
                     modifier = Modifier
@@ -397,37 +577,92 @@ private fun JournalCard(journal: TestItem, onDeleteClick: () -> Unit) {
 
                 HorizontalDivider(color = CardBorderColor)
 
-                // Footer: date on the left, delete on the right
-                Row(
-                    modifier = Modifier.padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                // Footer: tanggal + hapus, lalu chip kategori dan favorit
+                Column(
+                    modifier = Modifier.padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 12.dp)
                 ) {
-                    Text(
-                        text = formatDate(parseDate(journal.createdAt)),
-                        modifier = Modifier.weight(1f),   // takes remaining width, like flex: 1
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    IconButton(onClick = onDeleteClick) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_trash),
-                            contentDescription = "Delete journal",
-                            modifier = Modifier.size(20.dp),
-                            tint = DeleteColor
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = formatDate(parseDate(journal.createdAt)),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (onEditClick != null) {
+                            IconButton(onClick = onEditClick) {
+                                Icon(
+                                    imageVector = Icons.Filled.Edit,
+                                    contentDescription = "Edit journal",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (onDeleteClick != null) {
+                            IconButton(onClick = onDeleteClick) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_trash),
+                                    contentDescription = "Delete journal",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = DeleteColor
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .horizontalScroll(rememberScrollState())
+                            .padding(end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        // Chip kategori: ketuk untuk mengubah / mengetik kategori baru
+                        AssistChip(
+                            onClick = { onCategoryClick?.invoke() },
+                            label = {
+                                Text(
+                                    text = journal.category + if (onCategoryClick != null) " \u25BE" else "",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            modifier = Modifier.widthIn(max = 200.dp)
+                        )
+                        // Chip favorit: ketuk untuk menambah / melepas favorit
+                        AssistChip(
+                            onClick = onFavoriteClick,
+                            label = { Text(if (journal.favorite) "Favorit" else "Tambah favorit") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = if (journal.favorite) Icons.Filled.Star else Icons.Outlined.Star,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            colors = AssistChipDefaults.assistChipColors(
+                                labelColor = if (journal.favorite) BookmarkColor
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                leadingIconContentColor = if (journal.favorite) BookmarkColor
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         )
                     }
                 }
             }
 
             if (journal.favorite) {
-                // An empty box cut into the bookmark shape
+                // Pita kuning juga bisa diketuk untuk melepas favorit
                 Box(
                     Modifier
                         .align(Alignment.TopEnd)  // top right corner
-                        .padding(end = 22.dp)
-                        .size(width = 18.dp, height = 30.dp)
-                        .background(BookmarkColor, BookmarkShape)
-                )
+                        .clickable(onClick = onFavoriteClick)
+                        .padding(start = 12.dp, end = 22.dp, bottom = 12.dp)
+                ) {
+                    Box(
+                        Modifier
+                            .size(width = 18.dp, height = 30.dp)
+                            .background(BookmarkColor, BookmarkShape)
+                    )
+                }
             }
         }
     }
