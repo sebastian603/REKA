@@ -6,8 +6,7 @@ val JournalCategories = listOf(
     "Pembelajaran",
     "Perasaan",
     "Pengalaman",
-    "Ide",
-    "Lainnya"
+    "Ide"
 )
 
 /** Kategori bawaan + kategori yang pernah diketik pengguna (tanpa duplikat) */
