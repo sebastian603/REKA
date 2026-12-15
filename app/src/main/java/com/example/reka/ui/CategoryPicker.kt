@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,11 +51,23 @@ internal fun CategoryPicker(
     options: List<String>,
     onSelect: (String) -> Unit
 ) {
-    var addingNew by remember { mutableStateOf(false) }
-    var newName by remember { mutableStateOf("") }
+    var addingNew by rememberSaveable { mutableStateOf(false) }
+    var newName by rememberSaveable { mutableStateOf("") }
 
-    // Kategori yang dipilih (termasuk yang baru diketik) selalu ikut tampil sebagai chip
-    val all = (options + selected).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    // Kategori yang dipilih (termasuk yang baru dibuat) ikut tampil sebagai chip.
+    // Saat kolom ketik terbuka, teks yang sedang diketik tidak dijadikan chip dulu.
+    val all = (if (addingNew) options else options + selected)
+        .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    // Nama yang diketik langsung jadi kategori terpilih, jadi tidak perlu menekan "Pakai"
+    // dulu. Kalau namanya sama dengan kategori yang ada (beda huruf besar/kecil), pakai yang ada.
+    fun applyTyped(text: String) {
+        val name = text.trim()
+        if (name.isNotEmpty()) {
+            val existing = (options + selected).firstOrNull { it.trim().equals(name, ignoreCase = true) }
+            onSelect(existing?.trim() ?: name)
+        }
+    }
 
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -62,9 +75,10 @@ internal fun CategoryPicker(
     ) {
         all.forEach { item ->
             FilterChip(
-                selected = selected == item,
+                selected = !addingNew && selected == item,
                 onClick = {
                     onSelect(item)
+                    newName = ""
                     addingNew = false
                 },
                 label = { Text(item) }
@@ -82,7 +96,10 @@ internal fun CategoryPicker(
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = newName,
-                onValueChange = { newName = it.take(30) },  // maksimal 30 huruf
+                onValueChange = {
+                    newName = it.take(30)  // maksimal 30 huruf
+                    applyTyped(newName)
+                },
                 label = { Text("Nama kategori baru") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
@@ -94,14 +111,9 @@ internal fun CategoryPicker(
             Spacer(Modifier.width(8.dp))
             Button(
                 onClick = {
-                    val name = newName.trim()
-                    if (name.isNotEmpty()) {
-                        // Kalau namanya sudah ada (beda huruf besar/kecil), pakai yang sudah ada
-                        val existing = all.firstOrNull { it.equals(name, ignoreCase = true) }
-                        onSelect(existing ?: name)
-                        newName = ""
-                        addingNew = false
-                    }
+                    applyTyped(newName)
+                    newName = ""
+                    addingNew = false
                 },
                 enabled = newName.isNotBlank()
             ) { Text("Pakai") }
@@ -126,7 +138,7 @@ internal fun CategorySheet(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var category by remember { mutableStateOf(initialCategory) }
+    var category by rememberSaveable { mutableStateOf(initialCategory) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
