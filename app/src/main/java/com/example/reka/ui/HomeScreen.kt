@@ -70,6 +70,9 @@ import com.example.reka.data.categoryOptions
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -138,6 +141,9 @@ fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
     // Increasing this number triggers a new fetch (used by Retry)
     var reloadCount by remember { mutableIntStateOf(0) }
 
+    // Teks yang sedang diketik di kolom pencarian
+    var searchQuery by remember { mutableStateOf("") }
+
     // Needed to run suspend functions from a click
     val scope = rememberCoroutineScope()
 
@@ -180,6 +186,8 @@ fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
         isLoading = isLoading,
         error = error,
         onRetry = { reloadCount++ },
+        searchQuery = searchQuery,
+        onSearchChange = { searchQuery = it },
         onOpenFavorites = onOpenFavorites,
         message = message,
         onMessageShown = { message = null },
@@ -367,9 +375,25 @@ private fun HomeContent(
     onCategoryClick: (TestItem) -> Unit = {},
     onEditClick: (TestItem) -> Unit = {},
     onOpenFavorites: () -> Unit = {},
+    searchQuery: String = "",
+    onSearchChange: (String) -> Unit = {},
     message: String? = null,
     onMessageShown: () -> Unit = {}
 ) {
+    // Daftar jurnal setelah disaring oleh teks pencarian
+    val visibleJournals = remember(journals, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            journals  // kolom kosong: tampilkan semua
+        } else {
+            journals.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                        (it.description ?: "").contains(q, ignoreCase = true) ||
+                        it.category.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
     // Pesan singkat di bawah layar (misalnya "Dihapus dari favorit")
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(message) {
@@ -455,7 +479,23 @@ private fun HomeContent(
                         verticalArrangement = Arrangement.spacedBy(16.dp)  // gap between cards
                     ) {
                         // Newest first, then split into "Today", "Yesterday", "Earlier"
-                        val sections = journals
+                        // Kolom pencarian sebagai item pertama di daftar
+                        item(key = "search") {
+                            SearchField(query = searchQuery, onQueryChange = onSearchChange)
+                        }
+
+                        // Tidak ada jurnal yang cocok dengan teks pencarian
+                        if (visibleJournals.isEmpty()) {
+                            item(key = "no-results") {
+                                Text(
+                                    text = "Tidak ada hasil untuk \"$searchQuery\"",
+                                    modifier = Modifier.padding(top = 16.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        val sections = visibleJournals
                             .sortedByDescending { parseDate(it.createdAt)?.time ?: 0L }
                             .groupBy { sectionLabel(parseDate(it.createdAt)) }
 
@@ -479,6 +519,31 @@ private fun HomeContent(
             }
         }
     }
+}
+
+/** Kolom ketik untuk mencari jurnal, dengan tombol silang untuk menghapus teks */
+@Composable
+private fun SearchField(
+    query: String,
+    onQueryChange: (String) -> Unit
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Cari judul, isi, atau kategori") },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = {
+            // Tombol silang hanya muncul kalau ada teks
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Hapus pencarian")
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp)
+    )
 }
 
 /** Small title with a thin line, above a group of cards */
