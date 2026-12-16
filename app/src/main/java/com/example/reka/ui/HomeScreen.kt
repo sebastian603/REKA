@@ -36,6 +36,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 // State and effects (like React hooks)
+import androidx.compose.runtime.saveable.listSaver
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,6 +128,15 @@ private val BookmarkShape = GenericShape { size, _ ->
 /** Permintaan membuka sheet kategori: untuk menambah favorit, atau hanya mengubah kategori */
 private data class CategorySheetRequest(val journal: TestItem, val asFavorite: Boolean)
 
+/** Menyimpan sheet kategori yang sedang terbuka supaya tidak hilang saat rotasi */
+private val CategorySheetSaver = listSaver<CategorySheetRequest?, Any>(
+    save = { request ->
+        if (request == null) emptyList()
+        else listOf(Json.encodeToString(request.journal), request.asFavorite)
+    },
+    restore = { CategorySheetRequest(Json.decodeFromString(it[0] as String), it[1] as Boolean) }
+)
+
 /**
  * The home page. It holds the state and fetches the data.
  *
@@ -142,7 +155,7 @@ fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
     var reloadCount by remember { mutableIntStateOf(0) }
 
     // Teks yang sedang diketik di kolom pencarian
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     // Needed to run suspend functions from a click
     val scope = rememberCoroutineScope()
@@ -152,16 +165,16 @@ fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
     val repository = remember { JournalRepository(context) }
 
     // State for the "New journal" sheet
-    var showForm by remember { mutableStateOf(false) }
+    var showForm by rememberSaveable { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
-    var formJournal by remember { mutableStateOf<TestItem?>(null) }  // null = tulis baru, isi = edit
+    var saveError by rememberSaveable { mutableStateOf<String?>(null) }
+    var formJournal by rememberSaveable(stateSaver = TestItemSaver) { mutableStateOf<TestItem?>(null) }  // null = tulis baru, isi = edit
 
     // Pesan singkat (snackbar) dan sheet kategori untuk fitur favorit
     var message by remember { mutableStateOf<String?>(null) }
-    var sheetRequest by remember { mutableStateOf<CategorySheetRequest?>(null) }
+    var sheetRequest by rememberSaveable(stateSaver = CategorySheetSaver) { mutableStateOf<CategorySheetRequest?>(null) }
     var isSheetSaving by remember { mutableStateOf(false) }
-    var sheetError by remember { mutableStateOf<String?>(null) }
+    var sheetError by rememberSaveable { mutableStateOf<String?>(null) }
 
     // React: useEffect(() => { ... }, [reloadCount])
     LaunchedEffect(reloadCount) {

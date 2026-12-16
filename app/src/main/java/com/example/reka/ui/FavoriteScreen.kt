@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -55,7 +56,7 @@ fun FavoriteScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
-    var editing by remember { mutableStateOf<TestItem?>(null) }  // jurnal yang kategorinya diubah
+    var editing by rememberSaveable(stateSaver = TestItemSaver) { mutableStateOf<TestItem?>(null) }  // jurnal yang kategorinya diubah
 
     // Tampilkan pesan singkat (misalnya gagal mengubah) sebagai snackbar
     LaunchedEffect(state.message) {
