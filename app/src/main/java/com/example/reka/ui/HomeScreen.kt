@@ -36,6 +36,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 // State and effects (like React hooks)
+import androidx.compose.runtime.saveable.listSaver
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,6 +74,9 @@ import com.example.reka.data.categoryOptions
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Close
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -121,6 +128,15 @@ private val BookmarkShape = GenericShape { size, _ ->
 /** Permintaan membuka sheet kategori: untuk menambah favorit, atau hanya mengubah kategori */
 private data class CategorySheetRequest(val journal: TestItem, val asFavorite: Boolean)
 
+/** Menyimpan sheet kategori yang sedang terbuka supaya tidak hilang saat rotasi */
+private val CategorySheetSaver = listSaver<CategorySheetRequest?, Any>(
+    save = { request ->
+        if (request == null) emptyList()
+        else listOf(Json.encodeToString(request.journal), request.asFavorite)
+    },
+    restore = { CategorySheetRequest(Json.decodeFromString(it[0] as String), it[1] as Boolean) }
+)
+
 /**
  * The home page. It holds the state and fetches the data.
  *
@@ -138,6 +154,9 @@ fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
     // Increasing this number triggers a new fetch (used by Retry)
     var reloadCount by remember { mutableIntStateOf(0) }
 
+    // Teks yang sedang diketik di kolom pencarian
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+
     // Needed to run suspend functions from a click
     val scope = rememberCoroutineScope()
 
@@ -146,16 +165,16 @@ fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
     val repository = remember { JournalRepository(context) }
 
     // State for the "New journal" sheet
-    var showForm by remember { mutableStateOf(false) }
+    var showForm by rememberSaveable { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
-    var saveError by remember { mutableStateOf<String?>(null) }
-    var formJournal by remember { mutableStateOf<TestItem?>(null) }  // null = tulis baru, isi = edit
+    var saveError by rememberSaveable { mutableStateOf<String?>(null) }
+    var formJournal by rememberSaveable(stateSaver = TestItemSaver) { mutableStateOf<TestItem?>(null) }  // null = tulis baru, isi = edit
 
     // Pesan singkat (snackbar) dan sheet kategori untuk fitur favorit
     var message by remember { mutableStateOf<String?>(null) }
-    var sheetRequest by remember { mutableStateOf<CategorySheetRequest?>(null) }
+    var sheetRequest by rememberSaveable(stateSaver = CategorySheetSaver) { mutableStateOf<CategorySheetRequest?>(null) }
     var isSheetSaving by remember { mutableStateOf(false) }
-    var sheetError by remember { mutableStateOf<String?>(null) }
+    var sheetError by rememberSaveable { mutableStateOf<String?>(null) }
 
     // React: useEffect(() => { ... }, [reloadCount])
     LaunchedEffect(reloadCount) {
@@ -180,6 +199,8 @@ fun HomeScreen(onOpenFavorites: () -> Unit = {}) {
         isLoading = isLoading,
         error = error,
         onRetry = { reloadCount++ },
+        searchQuery = searchQuery,
+        onSearchChange = { searchQuery = it },
         onOpenFavorites = onOpenFavorites,
         message = message,
         onMessageShown = { message = null },
@@ -367,9 +388,25 @@ private fun HomeContent(
     onCategoryClick: (TestItem) -> Unit = {},
     onEditClick: (TestItem) -> Unit = {},
     onOpenFavorites: () -> Unit = {},
+    searchQuery: String = "",
+    onSearchChange: (String) -> Unit = {},
     message: String? = null,
     onMessageShown: () -> Unit = {}
 ) {
+    // Daftar jurnal setelah disaring oleh teks pencarian
+    val visibleJournals = remember(journals, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            journals  // kolom kosong: tampilkan semua
+        } else {
+            journals.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                        (it.description ?: "").contains(q, ignoreCase = true) ||
+                        it.category.contains(q, ignoreCase = true)
+            }
+        }
+    }
+
     // Pesan singkat di bawah layar (misalnya "Dihapus dari favorit")
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(message) {
@@ -455,7 +492,23 @@ private fun HomeContent(
                         verticalArrangement = Arrangement.spacedBy(16.dp)  // gap between cards
                     ) {
                         // Newest first, then split into "Today", "Yesterday", "Earlier"
-                        val sections = journals
+                        // Kolom pencarian sebagai item pertama di daftar
+                        item(key = "search") {
+                            SearchField(query = searchQuery, onQueryChange = onSearchChange)
+                        }
+
+                        // Tidak ada jurnal yang cocok dengan teks pencarian
+                        if (visibleJournals.isEmpty()) {
+                            item(key = "no-results") {
+                                Text(
+                                    text = "Tidak ada hasil untuk \"$searchQuery\"",
+                                    modifier = Modifier.padding(top = 16.dp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        val sections = visibleJournals
                             .sortedByDescending { parseDate(it.createdAt)?.time ?: 0L }
                             .groupBy { sectionLabel(parseDate(it.createdAt)) }
 
@@ -479,6 +532,31 @@ private fun HomeContent(
             }
         }
     }
+}
+
+/** Kolom ketik untuk mencari jurnal, dengan tombol silang untuk menghapus teks */
+@Composable
+private fun SearchField(
+    query: String,
+    onQueryChange: (String) -> Unit
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Cari judul, isi, atau kategori") },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = {
+            // Tombol silang hanya muncul kalau ada teks
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { onQueryChange("") }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Hapus pencarian")
+                }
+            }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(16.dp)
+    )
 }
 
 /** Small title with a thin line, above a group of cards */

@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,12 +83,12 @@ fun AddJournalSheet(
 
     // Form state, like useState for each input.
     // Saat edit, nilainya diisi dari jurnal yang dipilih.
-    var title by remember { mutableStateOf(initial?.title ?: "") }
-    var description by remember { mutableStateOf(initial?.description ?: "") }
-    var favorite by remember { mutableStateOf(initial?.favorite ?: false) }
-    var category by remember { mutableStateOf(initial?.category ?: JournalCategories[0]) }
-    var pickedUri by remember { mutableStateOf<Uri?>(null) }       // foto baru dari galeri
-    var removeImage by remember { mutableStateOf(false) }          // foto lama dihapus
+    var title by rememberSaveable { mutableStateOf(initial?.title ?: "") }
+    var description by rememberSaveable { mutableStateOf(initial?.description ?: "") }
+    var favorite by rememberSaveable { mutableStateOf(initial?.favorite ?: false) }
+    var category by rememberSaveable { mutableStateOf(initial?.category ?: JournalCategories[0]) }
+    var pickedUri by rememberSaveable { mutableStateOf<Uri?>(null) }       // foto baru dari galeri
+    var removeImage by rememberSaveable { mutableStateOf(false) }          // foto lama dihapus
 
     // Foto yang tampil: foto baru dari galeri, kalau tidak ada pakai foto lama (kecuali dihapus)
     val existingUrl: String? = if (removeImage) null else initial?.imageUrl?.takeIf { it.isNotBlank() }
@@ -109,6 +110,8 @@ fun AddJournalSheet(
     // Used to focus the title field (like useRef + ref.current.focus())
     val titleFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
+    // Fokus otomatis cukup sekali, tidak diulang setelah layar dirotasi
+    var sudahFokus by rememberSaveable { mutableStateOf(false) }
 
     // The button works only with a title, and not while saving
     val canSubmit = title.isNotBlank() && !isSaving
@@ -120,11 +123,12 @@ fun AddJournalSheet(
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         // Untuk jurnal baru: buka keyboard setelah sheet muncul
-        if (!isEdit) {
+        if (!isEdit && !sudahFokus) {
             LaunchedEffect(Unit) {
                 delay(300)  // milliseconds
                 titleFocus.requestFocus()
                 keyboard?.show()
+                sudahFokus = true
             }
         }
 
